@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101114">
+  <title>Archives visuelles</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #101114; color: #f5f5f5; }
+    #viewport { position: fixed; inset: 0; perspective: 1000px; overflow: hidden; cursor: grab; touch-action: none; }
+    #viewport.dragging { cursor: grabbing; }
+    #scene { position: absolute; top: 50%; left: 50%; transform-style: preserve-3d; }
+    .item { position: absolute; width: 130px; height: 130px; display: block; cursor: pointer; transform-style: preserve-3d; }
+    .item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; filter: saturate(.8); transition: filter .2s, scale .2s; }
+    .item:hover img { filter: saturate(1.15); scale: 1.06; }
+    .item.active img { filter: grayscale(1) brightness(1.45); }
+    .caption { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); max-width: 220px; overflow: hidden; text-overflow: ellipsis; background: #f5f5f2; color: #111; padding: 5px 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; display: none; pointer-events: none; }
+    .item.active .caption { display: block; }
+    #infoPanel { position: fixed; left: 20px; bottom: 20px; width: min(340px, calc(100vw - 40px)); padding: 16px 18px; border: 1px solid #ffffff24; border-radius: 10px; background: #17191deF; box-shadow: 0 8px 36px #0006; display: none; line-height: 1.5; }
+    #infoPanel .artist { font-weight: 650; }
+    #infoPanel .title { color: #ddd; font-style: italic; }
+    #help { position: fixed; top: 16px; left: 76px; color: #c9cbd0; font-size: 12px; text-shadow: 0 1px 5px #000; pointer-events: none; }
+    #menuButton { position: fixed; z-index: 30; top: 16px; left: 16px; width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid #ffffff24; border-radius: 50%; background: #17191deF; color: #fff; cursor: pointer; box-shadow: 0 8px 26px #0005; }
+    #menuButton span, #menuButton span::before, #menuButton span::after { display: block; width: 18px; height: 2px; border-radius: 2px; background: currentColor; content: ""; }
+    #menuButton span { position: relative; }
+    #menuButton span::before { position: absolute; top: -6px; }
+    #menuButton span::after { position: absolute; top: 6px; }
+    #filterPanel { position: fixed; z-index: 25; top: 0; left: 0; width: min(320px, calc(100vw - 54px)); height: 100%; padding: 82px 20px 24px; background: #17191df5; border-right: 1px solid #ffffff18; box-shadow: 14px 0 40px #0005; transform: translateX(-105%); transition: transform .25s ease; overflow-y: auto; }
+    #filterPanel.open { transform: translateX(0); }
+    #filterPanel h2 { margin: 0 0 22px; font-size: 16px; font-weight: 700; }
+    .filterField { display: grid; gap: 8px; margin-bottom: 16px; }
+    .filterField label { color: #c9cbd0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+    .filterField input, .filterField select { width: 100%; height: 42px; border: 1px solid #ffffff25; border-radius: 7px; background: #101114; color: #fff; padding: 0 11px; font: inherit; }
+    .filterActions { display: flex; gap: 8px; margin-top: 22px; }
+    .filterActions button { flex: 1; height: 42px; border: 1px solid #ffffff25; border-radius: 7px; font-weight: 700; cursor: pointer; }
+    #applyFilters { background: #f5f5f2; color: #111; }
+    #resetFilters { background: transparent; color: #fff; }
+    #filterCount { margin: 14px 0 0; color: #aaaeb5; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main id="viewport" aria-label="Archives visuelles, scène interactive">
+    <div id="scene"></div>
+  </main>
+  <div id="help">Glisser pour déplacer · Molette pour parcourir les années · Cliquer sur une image pour ses informations</div>
+  <div id="message" role="status">Chargement des archives…</div>
+  <aside id="infoPanel" aria-live="polite"></aside>
+  <button id="menuButton" type="button" aria-label="Ouvrir les filtres" aria-expanded="false" aria-controls="filterPanel"><span></span></button>
+  <aside id="filterPanel" aria-label="Filtres des œuvres">
+    <h2>Filtrer les archives</h2>
+    <div class="filterField">
+      <label for="artistFilter">Nom de l’artiste</label>
+      <select id="artistFilter">
+        <option value="">Tous les artistes</option>
+      </select>
+    </div>
+    <div class="filterField">
+      <label for="yearFilter">Année de création</label>
+      <select id="yearFilter">
+        <option value="">Toutes les années</option>
+      </select>
+    </div>
+    <div class="filterActions">
+      <button id="applyFilters" type="button">Appliquer</button>
+      <button id="resetFilters" type="button">Réinitialiser</button>
+    </div>
+    <p id="filterCount"></p>
+  </aside>
+
+  <script type="module">
+    const IMAGE_PATH = "images";
+    const DATA_PATH = "data/classe.json";
+    const ITEM_SIZE = 130;
+    const GAP = 18;
+    const LAYER_DEPTH = 300;
+    const GROUP_GAP = 110;
+    const MAX_GROUP_COLUMNS = 4;
+
+    const scene = document.querySelector("#scene");
+    const viewport = document.querySelector("#viewport");
+    const message = document.querySelector("#message");
+    const infoPanel = document.querySelector("#infoPanel");
+    const menuButton = document.querySelector("#menuButton");
+    const filterPanel = document.querySelector("#filterPanel");
+    const artistFilter = document.querySelector("#artistFilter");
+    const yearFilter = document.querySelector("#yearFilter");
+    const applyFilters = document.querySelector("#applyFilters");
+    const resetFilters = document.querySelector("#resetFilters");
+    const filterCount = document.querySelector("#filterCount");
+    const camera = { x: 0, y: 0, z: 0 };
+    let maxDepth = 0;
+    const positionedItems = [];
+    let activeItem = null;
+    let pointer = null;
+    let dragged = false;
+
+    function showMessage(text) {
+      message.textContent = text;
+      message.hidden = false;
+    }
+
+    function hideMessage() { message.hidden = true; }
+
+    function setActive(element, entry) {
+      if (activeItem) activeItem.classList.remove("active");
+      activeItem = element;
+      element.classList.add("active");
+      infoPanel.replaceChildren();
+      const artist = document.createElement("div");
+      artist.className = "artist";
+      artist.textContent = entry.artist || "Artiste non renseigné";
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = entry.title || "Sans titre";
+      const year = document.createElement("div");
+      year.textContent = `Année : ${String(entry.year ?? "").trim() || "Non renseignée"}`;
+      infoPanel.append(artist, title, year);
+      if (entry.description) {
+        const description = document.createElement("p");
+        description.textContent = entry.description;
+        infoPanel.append(description);
+      }
+      infoPanel.style.display = "block";
+    }
+
+    function clearActive() {
+      activeItem?.classList.remove("active");
+      activeItem = null;
+      infoPanel.style.display = "none";
+    }
+
+    function generateScene(data) {
+      if (!Array.isArray(data)) throw new Error("Le fichier JSON doit contenir une liste d’œuvres.");
+      const byYear = new Map();
+      const artistCounts = new Map();
+      for (const entry of data) {
+        if (!entry || typeof entry.file !== "string" || !entry.file.trim()) continue;
+        const year = String(entry.year ?? "").trim() || "Sans année";
+        const artist = String(entry.artist ?? "").trim() || "Artiste non renseigné";
+        if (!byYear.has(year)) byYear.set(year, []);
+        byYear.get(year).push({ ...entry, artist });
+        artistCounts.set(artist, (artistCounts.get(artist) || 0) + 1);
+      }
+      const years = [...byYear.keys()].sort((a, b) => {
+        const na = Number(a), nb = Number(b);
+        if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+        return a.localeCompare(b, "fr");
+      });
+      let loaded = 0;
+      const artworkCount = [...byYear.values()].reduce((sum, entries) => sum + entries.length, 0);
+      if (!artworkCount) { showMessage("Aucune image à afficher. Ajoutez des œuvres dans data/classe.json."); return; }
+      maxDepth = Math.max(0, years.length - 1) * LAYER_DEPTH;
+
+      const artists = [...artistCounts.keys()].sort((a, b) => a.localeCompare(b, "fr", { sensitivity: "base" }));
+      const step = ITEM_SIZE + GAP;
+      const groupColumns = new Map(artists.map(artist => [
+        artist,
+        Math.min(MAX_GROUP_COLUMNS, Math.max(1, Math.ceil(Math.sqrt(artistCounts.get(artist))))),
+      ]));
+      const groupWidths = artists.map(artist => groupColumns.get(artist) * step);
+      const totalWidth = groupWidths.reduce((sum, width) => sum + width, 0) + GROUP_GAP * Math.max(0, artists.length - 1);
+      const groupCenters = new Map();
+      let nextGroupLeft = -totalWidth / 2;
+      artists.forEach((artist, index) => {
+        const width = groupWidths[index];
+        groupCenters.set(artist, nextGroupLeft + width / 2);
+        nextGroupLeft += width + GROUP_GAP;
+      });
+
+      years.forEach((year, layer) => {
+        const byArtist = new Map(artists.map(artist => [artist, []]));
+        for (const entry of byYear.get(year)) byArtist.get(entry.artist).push(entry);
+        const z = -layer * LAYER_DEPTH;
+
+        for (const artist of artists) {
+          const entries = byArtist.get(artist);
+          if (!entries.length) continue;
+          const columns = groupColumns.get(artist);
+          const centerX = groupCenters.get(artist);
+          entries.forEach((entry, index) => {
+            const col = index % columns;
+            const row = Math.floor(index / columns);
+            const x = centerX + (col - (columns - 1) / 2) * step;
+            const y = (row - (Math.ceil(entries.length / columns) - 1) / 2) * step;
+            const element = document.createElement("button");
+            element.type = "button";
+            element.className = "item";
+            element.setAttribute("aria-label", `${entry.artist} — ${entry.title || "Sans titre"} (${year})`);
+            element.dataset.artist = entry.artist;
+            element.dataset.year = year;
+            positionedItems.push({ element, x, y, z });
+            element.style.padding = "0";
+            element.style.border = "0";
+            element.style.background = "transparent";
+
+            const image = new Image();
+            image.alt = entry.title || "Œuvre d’archive";
+            image.onload = () => { loaded++; hideMessage(); };
+            image.onerror = () => {
+              element.remove();
+              loaded++;
+              if (loaded === artworkCount && !scene.querySelector(".item")) showMessage("Aucune image n’a pu être chargée. Vérifiez les noms de fichiers dans data/classe.json.");
+            };
+            image.src = `${IMAGE_PATH}/${encodeURIComponent(entry.file).replaceAll("%2F", "/")}`;
+            const caption = document.createElement("span");
+            caption.className = "caption";
+            caption.textContent = entry.title || "Sans titre";
+            element.append(image, caption);
+            element.addEventListener("click", event => {
+              event.stopPropagation();
+              if (!dragged) setActive(element, entry);
+            });
+            scene.append(element);
+          });
+        }
+      });
+    }
+
+    function render() {
+      scene.style.transform = `translate3d(${-camera.x}px, ${-camera.y}px, ${camera.z}px)`;
+      for (const item of positionedItems) {
+        item.element.style.transform = `translate3d(${item.x}px, ${item.y}px, ${item.z}px)`;
+      }
+      requestAnimationFrame(render);
+    }
+    render();
+
+    viewport.addEventListener("pointerdown", event => {
+      if (event.target.closest(".item")) return;
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      dragged = false;
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add("dragging");
+    });
+    viewport.addEventListener("pointermove", event => {
+      if (!pointer || event.pointerId !== pointer.id) return;
+      const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) dragged = true;
+      camera.x -= dx;
+      camera.y -= dy;
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+    });
+    function endDrag(event) {
+      if (pointer?.id !== event.pointerId) return;
+      pointer = null;
+      viewport.classList.remove("dragging");
+      setTimeout(() => { dragged = false; }, 0);
+    }
+    viewport.addEventListener("pointerup", endDrag);
+    viewport.addEventListener("pointercancel", endDrag);
+    viewport.addEventListener("click", event => { if (!event.target.closest(".item")) clearActive(); });
+    viewport.addEventListener("wheel", event => {
+      event.preventDefault();
+      camera.z = Math.max(0, Math.min(maxDepth, camera.z + event.deltaY));
+    }, { passive: false });
+
+    function setPanelOpen(open) {
+      filterPanel.classList.toggle("open", open);
+      menuButton.setAttribute("aria-expanded", String(open));
+      menuButton.setAttribute("aria-label", open ? "Fermer les filtres" : "Ouvrir les filtres");
+    }
+
+    function populateFilterOptions() {
+      const artists = [...new Set(positionedItems.map(item => item.element.dataset.artist))]
+        .sort((a, b) => a.localeCompare(b, "fr", { sensitivity: "base" }));
+      const years = [...new Set(positionedItems.map(item => item.element.dataset.year))]
+        .sort((a, b) => {
+          const na = Number(a), nb = Number(b);
+          if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+          return a.localeCompare(b, "fr");
+        });
+
+      for (const artist of artists) {
+        const option = document.createElement("option");
+        option.value = artist;
+        option.textContent = artist;
+        artistFilter.append(option);
+      }
+      for (const year of years) {
+        const option = document.createElement("option");
+        option.value = year;
+        option.textContent = year;
+        yearFilter.append(option);
+      }
+    }
+
+    function applyCurrentFilters() {
+      const selectedArtist = artistFilter.value;
+      const selectedYear = yearFilter.value;
+      let visibleCount = 0;
+      positionedItems.forEach(item => {
+        const shouldShow = (!selectedArtist || item.element.dataset.artist === selectedArtist) &&
+          (!selectedYear || item.element.dataset.year === selectedYear);
+        item.element.style.display = shouldShow ? "block" : "none";
+        if (shouldShow) visibleCount++;
+      });
+      filterCount.textContent = `${visibleCount} œuvre${visibleCount > 1 ? "s" : ""} affichée${visibleCount > 1 ? "s" : ""}`;
+      clearActive();
+    }
+
+    menuButton.addEventListener("click", () => setPanelOpen(!filterPanel.classList.contains("open")));
+    artistFilter.addEventListener("change", applyCurrentFilters);
+    yearFilter.addEventListener("change", applyCurrentFilters);
+    applyFilters.addEventListener("click", () => {
+      applyCurrentFilters();
+      setPanelOpen(false);
+    });
+    resetFilters.addEventListener("click", () => {
+      artistFilter.value = "";
+      yearFilter.value = "";
+      applyCurrentFilters();
+      setPanelOpen(false);
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") setPanelOpen(false);
+    });
+
+    try {
+      const response = await fetch(DATA_PATH);
+      if (!response.ok) throw new Error(`Impossible de charger ${DATA_PATH} (HTTP ${response.status}).`);
+      generateScene(await response.json());
+      populateFilterOptions();
+      applyCurrentFilters();
+    } catch (error) {
+      showMessage(`${error.message} Lancez le projet avec un serveur local et vérifiez data/classe.json.`);
+    }
+  </script>
+</body>
+</html>
