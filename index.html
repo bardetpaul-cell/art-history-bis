@@ -135,17 +135,20 @@
       if (!Array.isArray(data)) throw new Error("Le fichier JSON doit contenir une liste d’œuvres.");
       const byYear = new Map();
       const artistCounts = new Map();
+      const artistBirthYears = new Map();
       for (const entry of data) {
         if (!entry || typeof entry.file !== "string" || !entry.file.trim()) continue;
         const year = String(entry.year ?? "").trim() || "Sans année";
         const artist = String(entry.artist ?? "").trim() || "Artiste non renseigné";
+        const birthYear = String(entry["year of birth"] ?? "").trim();
         if (!byYear.has(year)) byYear.set(year, []);
         byYear.get(year).push({ ...entry, artist });
         artistCounts.set(artist, (artistCounts.get(artist) || 0) + 1);
+        if (birthYear && !artistBirthYears.get(artist)) artistBirthYears.set(artist, birthYear);
       }
       const years = [...byYear.keys()].sort((a, b) => {
         const na = Number(a), nb = Number(b);
-        if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+        if (Number.isFinite(na) && Number.isFinite(nb)) return nb - na;
         return a.localeCompare(b, "fr");
       });
       let loaded = 0;
@@ -159,14 +162,45 @@
         artist,
         Math.min(MAX_GROUP_COLUMNS, Math.max(1, Math.ceil(Math.sqrt(artistCounts.get(artist))))),
       ]));
-      const groupWidths = artists.map(artist => groupColumns.get(artist) * step);
-      const totalWidth = groupWidths.reduce((sum, width) => sum + width, 0) + GROUP_GAP * Math.max(0, artists.length - 1);
-      const groupCenters = new Map();
-      let nextGroupLeft = -totalWidth / 2;
-      artists.forEach((artist, index) => {
-        const width = groupWidths[index];
-        groupCenters.set(artist, nextGroupLeft + width / 2);
-        nextGroupLeft += width + GROUP_GAP;
+      const cohortMap = new Map();
+      for (const artist of artists) {
+        const birthYear = artistBirthYears.get(artist) || "";
+        const key = birthYear || `sans-année:${artist}`;
+        if (!cohortMap.has(key)) cohortMap.set(key, { birthYear, artists: [] });
+        cohortMap.get(key).artists.push(artist);
+      }
+      const cohorts = [...cohortMap.values()].sort((a, b) => {
+        const yearA = Number(a.birthYear), yearB = Number(b.birthYear);
+        if (Number.isFinite(yearA) && Number.isFinite(yearB)) return yearA - yearB;
+        if (Number.isFinite(yearA)) return -1;
+        if (Number.isFinite(yearB)) return 1;
+        return a.artists[0].localeCompare(b.artists[0], "fr", { sensitivity: "base" });
+      });
+      const maxRowsByArtist = new Map(artists.map(artist => [artist, 1]));
+      for (const entries of byYear.values()) {
+        const counts = new Map();
+        for (const entry of entries) counts.set(entry.artist, (counts.get(entry.artist) || 0) + 1);
+        for (const [artist, count] of counts) {
+          maxRowsByArtist.set(artist, Math.max(maxRowsByArtist.get(artist), Math.ceil(count / groupColumns.get(artist))));
+        }
+      }
+      const cohortWidths = cohorts.map(cohort => Math.max(...cohort.artists.map(artist => groupColumns.get(artist))) * step);
+      const totalWidth = cohortWidths.reduce((sum, width) => sum + width, 0) + GROUP_GAP * Math.max(0, cohorts.length - 1);
+      const cohortCenters = new Map();
+      const artistYCenters = new Map();
+      let nextCohortLeft = -totalWidth / 2;
+      cohorts.forEach((cohort, index) => {
+        const width = cohortWidths[index];
+        cohortCenters.set(cohort.birthYear || `sans-année:${cohort.artists[0]}`, nextCohortLeft + width / 2);
+        nextCohortLeft += width + GROUP_GAP;
+        const totalHeight = cohort.artists.reduce((sum, artist) => sum + maxRowsByArtist.get(artist) * step, 0) +
+          GROUP_GAP * Math.max(0, cohort.artists.length - 1);
+        let nextArtistTop = -totalHeight / 2;
+        for (const artist of cohort.artists) {
+          const height = maxRowsByArtist.get(artist) * step;
+          artistYCenters.set(artist, nextArtistTop + height / 2);
+          nextArtistTop += height + GROUP_GAP;
+        }
       });
 
       years.forEach((year, layer) => {
@@ -178,12 +212,14 @@
           const entries = byArtist.get(artist);
           if (!entries.length) continue;
           const columns = groupColumns.get(artist);
-          const centerX = groupCenters.get(artist);
+          const birthYear = artistBirthYears.get(artist) || "";
+          const centerX = cohortCenters.get(birthYear || `sans-année:${artist}`);
+          const centerY = artistYCenters.get(artist);
           entries.forEach((entry, index) => {
             const col = index % columns;
             const row = Math.floor(index / columns);
             const x = centerX + (col - (columns - 1) / 2) * step;
-            const y = (row - (Math.ceil(entries.length / columns) - 1) / 2) * step;
+            const y = centerY + (row - (Math.ceil(entries.length / columns) - 1) / 2) * step;
             const element = document.createElement("button");
             element.type = "button";
             element.className = "item";
@@ -269,7 +305,7 @@
       const years = [...new Set(positionedItems.map(item => item.element.dataset.year))]
         .sort((a, b) => {
           const na = Number(a), nb = Number(b);
-          if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+          if (Number.isFinite(na) && Number.isFinite(nb)) return nb - na;
           return a.localeCompare(b, "fr");
         });
 
